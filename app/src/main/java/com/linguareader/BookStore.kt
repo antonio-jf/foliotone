@@ -99,6 +99,18 @@ class BookStore private constructor(private val context: Context) {
         prefs.edit().putBoolean("book_read_$bookId", read).apply()
     }
 
+    /** Where narration was paused inside a page: section, page and character, kept across restarts. */
+    fun resumePoint(bookId: String): Triple<Int, Int, Int>? =
+        prefs.getString("resume_point_$bookId", null)?.split(':')?.mapNotNull { it.toIntOrNull() }
+            ?.takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) }
+
+    fun setResumePoint(bookId: String, section: Int, page: Int, char: Int?) {
+        val edit = prefs.edit()
+        if (char == null || char <= 0) edit.remove("resume_point_$bookId")
+        else edit.putString("resume_point_$bookId", "$section:$page:$char")
+        edit.apply()
+    }
+
     var folderUri: String?
         get() = prefs.getString("folder_uri", null)
         set(value) { prefs.edit().putString("folder_uri", value).apply() }
