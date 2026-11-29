@@ -75,8 +75,10 @@ class ReaderService : MediaBrowserService() {
     private var pausedBriefly = false
     private var pausedAt: PagePosition? = null
     private var pausedPlayer: MediaPlayer? = null
-    /** Device voice: where to restart the interrupted page (sentence start). */
+    /** Where to restart the interrupted page (sentence start), for every narration source. */
     private var resumeAt: Pair<PagePosition, Int>? = null
+    /** Cloud audio: the exact playback position to return to on that page, when Pause saw it. */
+    private var resumeCloudMs: Pair<PagePosition, Int>? = null
     private val resumeAfterInterruption = Runnable { resumeBriefly() }
     private var sectionFinished = false
     /** The device voice is reading a page that has no saved server audio (optional auto-switch). */
@@ -347,7 +349,13 @@ class ReaderService : MediaBrowserService() {
         }
         selected.section = selected.section.coerceIn(sections.indices)
         selected.page = selected.page.coerceIn(sections[selected.section].pages.indices)
+        // Reopening at the saved page continues from where narration was paused inside it.
+        val saved = store.resumePoint(id)
+        resumeCloudMs = null
+        resumeAt = saved?.takeIf { (s, p, _) -> s == selected.section && p == selected.page }
+            ?.let { (s, p, c) -> PagePosition(s, p) to c }
         saveProgress(selected)
+        resumeAt?.let { (at, c) -> store.setResumePoint(id, at.section, at.page, c) }
         playing = autoplay
         if (autoplay) speak() else {
             hasNarrated = false
@@ -372,13 +380,8 @@ class ReaderService : MediaBrowserService() {
         if (!fading) cancelSleep()
         clearBriefPause()
         val b = book
-        val reached = deviceChar
-        if (renderer != null && b != null && reached != null) {
-            // Gapless playback knows the piece being read: Play continues from it, not from the page start.
-            sections.getOrNull(b.section)?.pages?.getOrNull(b.page)?.let { page ->
-                resumeAt = PagePosition(b.section, b.page) to sentenceStart(page, reached)
-            }
-        }
+        // Remember the place inside the page, so Play continues there instead of at the page start.
+        if (playing && b != null) rememberPlace(b)
         playing = false
         haltAudio()
         audioFocus.release()
@@ -585,12 +588,7 @@ class ReaderService : MediaBrowserService() {
             pausedPlayer = player
         } else {
             val page = sections[b.section].pages[b.page]
-            val reached = deviceChar ?: if (deviceQueue.isNotEmpty() && pageStartedAt > 0) {
-                // Engines without word progress: estimate from the time spent on the page.
-                val elapsed = SystemClock.elapsedRealtime() - pageStartedAt
-                (page.length * 0.9 * elapsed / currentTimeline().pageDurationMs(b.page).coerceAtLeast(1)).toInt()
-            } else null
-            resumeAt = reached?.let { position to sentenceStart(page, it) }
+            resumeAt = deviceReached(b)?.let { position to sentenceStart(page, it) }
             haltAudio()
         }
         playing = false
@@ -630,6 +628,41 @@ class ReaderService : MediaBrowserService() {
         pausedPlayer = null
         pausedRenderer = false
         if (!keepResumePoint) resumeAt = null
+    }
+
+    /** Character the device voice reached on the current page, estimated from time when the engine gives no ranges. */
+    private fun deviceReached(b: Book): Int? {
+        deviceChar?.let { return it }
+        if (deviceQueue.isEmpty() || pageStartedAt <= 0) return null
+        val page = sections.getOrNull(b.section)?.pages?.getOrNull(b.page) ?: return null
+        val elapsed = SystemClock.elapsedRealtime() - pageStartedAt
+        return (page.length * 0.9 * elapsed / currentTimeline().pageDurationMs(b.page).coerceAtLeast(1)).toInt()
+    }
+
+    /**
+     * Saves where narration is on the current page, in memory for the next Play and in the store for a
+     * restarted service. Cloud audio also keeps its exact position (two seconds back, to rejoin the words).
+     */
+    private fun rememberPlace(b: Book) {
+        val position = PagePosition(b.section, b.page)
+        val page = sections.getOrNull(b.section)?.pages?.getOrNull(b.page) ?: return
+        val player = cloudPlayer
+        val char = if (player != null && !cloudLoading) {
+            runCatching {
+                val at = player.currentPosition
+                resumeCloudMs = position to (at - 2_000).coerceAtLeast(0)
+                (page.length.toDouble() * at / player.duration.coerceAtLeast(1)).toInt()
+            }.getOrNull()
+        } else deviceReached(b)
+        val start = char?.let { sentenceStart(page, it) }
+        if (start == null) {
+            // Nothing heard yet (audio still loading, or it failed to start): keep the saved place.
+            resumeAt = store.resumePoint(b.id)?.takeIf { (s, p, _) -> s == b.section && p == b.page }
+                ?.let { (_, _, c) -> position to c }
+            return
+        }
+        resumeAt = start.takeIf { it > 0 }?.let { position to it }
+        store.setResumePoint(b.id, b.section, b.page, start)
     }
 
     /** Start of the sentence containing [char], so a resumed page does not begin mid-sentence. */
@@ -1038,6 +1071,7 @@ class ReaderService : MediaBrowserService() {
             return
         }
         if (!beginPlayback()) return
+        val start = cloudStart(book)
         val request = cloudRequest(book, PagePosition(book.section, book.page), key, voiceId, rate())
         val queued = if (prefetchedRequest == request) prefetchedCloud else null
         if (queued == null) prefetchedCloud?.cancel(true)
@@ -1055,7 +1089,7 @@ class ReaderService : MediaBrowserService() {
             }
             main.post {
                 if (token != generation || !playing || store.narrationSource != "elevenlabs") return@post
-                result.onSuccess { playCloudFile(it, token, request) }
+                result.onSuccess { playCloudFile(it, token, request, start = start) }
                     .onFailure { cloudFailure(ElevenLabs.message(it), token) }
             }
         }
@@ -1075,10 +1109,11 @@ class ReaderService : MediaBrowserService() {
             return
         }
         if (!beginPlayback()) return
+        val start = cloudStart(book)
         cloudLoading = true
         state()
         // Audio is generated at normal speed; the narration speed is applied while playing.
-        playCloudFile(file, token, null, rate())
+        playCloudFile(file, token, null, rate(), start)
     }
 
     private fun generateCloud(request: CloudRequest): File = ElevenLabs(this).audio(
@@ -1097,7 +1132,21 @@ class ReaderService : MediaBrowserService() {
         }
     }
 
-    private fun playCloudFile(file: File, token: Int, request: CloudRequest?, speed: Float? = null) {
+    /** Where cloud audio for the current page starts: exact milliseconds, or a fraction of the page. */
+    private class CloudStart(val ms: Int?, val fraction: Double)
+
+    private fun cloudStart(book: Book): CloudStart? {
+        val position = PagePosition(book.section, book.page)
+        val ms = resumeCloudMs?.takeIf { it.first == position }?.second
+        val char = resumeAt?.takeIf { it.first == position }?.second
+        resumeCloudMs = null; resumeAt = null
+        if (ms == null && char == null) return null
+        val length = sections.getOrNull(book.section)?.pages?.getOrNull(book.page)?.length ?: return null
+        return CloudStart(ms, ((char ?: 0).toDouble() / length.coerceAtLeast(1)).coerceIn(0.0, 0.99))
+    }
+
+    private fun playCloudFile(file: File, token: Int, request: CloudRequest?, speed: Float? = null,
+                              start: CloudStart? = null) {
         runCatching {
             val player = MediaPlayer()
             cloudPlayer = player
@@ -1107,6 +1156,9 @@ class ReaderService : MediaBrowserService() {
                 if (token == generation && playing) {
                     cloudLoading = false
                     hasNarrated = true
+                    if (start != null) runCatching {
+                        it.seekTo(start.ms ?: (it.duration * start.fraction).toInt())
+                    }
                     it.start()
                     if (speed != null && speed != 1f) runCatching {
                         it.playbackParams = it.playbackParams.setSpeed(speed)
@@ -1139,6 +1191,7 @@ class ReaderService : MediaBrowserService() {
     }
 
     private fun saveProgress(book: Book) {
+        store.setResumePoint(book.id, book.section, book.page, null)
         pageStartedAt = 0L
         deviceFraction = null
         sectionFinished = false
