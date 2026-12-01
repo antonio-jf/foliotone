@@ -73,6 +73,8 @@ class MainActivity : Activity() {
     private var homeSearch: EditText? = null
     /** The reading page on screen and the part of it being narrated (highlighted). */
     private var pageView: TextView? = null
+    /** Increases with each book search, so an older search still running is dropped. */
+    @Volatile private var searchGeneration = 0
     /** The narrated-sentence highlight on [pageView], changed in place so a text selection survives it. */
     private var spokenSpanColor = 0
     /** A redraw that arrived while the reader had text selected; it runs once the selection ends. */
@@ -2353,9 +2355,12 @@ class MainActivity : Activity() {
         gap(6)
         val contents = compact(secondary(tr("Contents")) { showContents(book, parsed, sectionIndex, pageIndex) }, 38)
         val options = compact(secondary(tr("Voice & options")) { readerOptions(book) }, 38)
+        val search = compact(secondary(tr("Search")) { searchBook(book) }, 38).apply {
+            contentDescription = tr("Search in this book")
+        }
         content.addView(if (store.replayUseful(this))
-            rowOf(compact(secondary(tr("↺ Replay")) { command("REPLAY") }, 38), contents, options)
-            else rowOf(contents, options))
+            rowOf(compact(secondary(tr("↺ Replay")) { command("REPLAY") }, 38), contents, search, options)
+            else rowOf(contents, search, options))
         if (store.narrationSource == "elevenlabs" || store.narrationSource == "server") showOfflineAudio(book, parsed)
         gap(16)
         addText(tr("READING PAGE"), 11f, accent).typeface = Typeface.DEFAULT_BOLD
@@ -2467,7 +2472,10 @@ class MainActivity : Activity() {
         content.addView(readingPage(book, sectionIndex, pageIndex, page))
     }
 
-    /** Finds [query] in the book (ignoring case and accents) and lists where it appears. */
+    /**
+     * Finds passages resembling what the reader remembers: words may be misspelled, inflected differently,
+     * missing or reordered (case and accents are ignored). Results are ranked by how closely they match.
+     */
     private fun searchBook(book: Book) {
         val parsed = cachedBook?.takeIf { cachedBookId == book.id } ?: return
         val dialog = Dialog(this)
@@ -2478,8 +2486,10 @@ class MainActivity : Activity() {
             background = rounded(surface, 22)
         }
         panel.addView(text(tr("Search in this book"), 22f).apply { typeface = Typeface.SERIF })
+        panel.addView(text(tr("Type a word or a passage as you remember it. Close matches are found too."), 13f, muted),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         val input = EditText(this).apply {
-            hint = tr("Words to find")
+            hint = tr("Words or a remembered passage")
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
@@ -2489,41 +2499,39 @@ class MainActivity : Activity() {
             background = rounded(surfaceRaised, 12)
         }
         panel.addView(input, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
-        fun fold(value: String) = java.text.Normalizer.normalize(value.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}"), "")
+        val status = text("", 13f, muted)
+        panel.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        val pages = parsed.sections.map { it.pages }
         fun run() {
-            val query = fold(input.text.toString().trim())
-            if (query.length < 2) return
-            dialog.dismiss()
-            data class Hit(val section: Int, val page: Int, val char: Int, val snippet: String)
-            val hits = mutableListOf<Hit>()
-            outer@ for ((s, section) in parsed.sections.withIndex()) for ((p, text) in section.pages.withIndex()) {
-                // Folding keeps every character's position (accents become combining marks that are removed),
-                // so search a folded copy built per character.
-                val folded = text.map { fold(it.toString()).firstOrNull() ?: it }.joinToString("")
-                var from = 0
-                while (true) {
-                    val at = folded.indexOf(query, from)
-                    if (at < 0) break
-                    val begin = (at - 40).coerceAtLeast(0)
-                    val snippet = (if (begin > 0) "…" else "") + text.substring(begin, (at + query.length + 50).coerceAtMost(text.length))
-                        .replace(Regex("\\s+"), " ") + "…"
-                    hits += Hit(s, p, at, snippet)
-                    if (hits.size >= 60) break@outer
-                    from = at + query.length
+            val typed = input.text.toString().trim()
+            if (FuzzySearch.words(typed).joinToString("").length < 2) return
+            val generation = ++searchGeneration
+            status.text = tr("Searching…")
+            worker.execute {
+                val hits = FuzzySearch.search(pages, typed) { generation != searchGeneration }
+                main.post {
+                    if (generation != searchGeneration || !dialog.isShowing) return@post
+                    if (hits.isEmpty()) { status.text = tr("No matches for “{0}”", typed); return@post }
+                    dialog.dismiss()
+                    choiceSheet(tr("{0} matches", hits.size.toString()), hits.map { hit ->
+                        val text = pages[hit.section][hit.page]
+                        val begin = (hit.start - 40).coerceAtLeast(0)
+                        val stop = (hit.end + 50).coerceAtMost(text.length)
+                        val snippet = (if (begin > 0) "…" else "") +
+                            text.substring(begin, stop).replace(Regex("\\s+"), " ") + (if (stop < text.length) "…" else "")
+                        val closeness = if (hit.score >= 0.99) tr("Exact") else tr("{0}% match", (hit.score * 100).toInt())
+                        MenuChoice(snippet, tr("{0} · page {1}", parsed.sections[hit.section].title, hit.page + 1) +
+                            "  ·  " + closeness)
+                    }) { index ->
+                        val hit = hits[index]
+                        sessionSection = hit.section
+                        sessionPage = hit.page
+                        spokenRange = Triple(book.id, hit.section, hit.page) to (hit.start until hit.end)
+                        command("READ_FROM", "section" to hit.section, "page" to hit.page, "char" to hit.start, "play" to false)
+                        showReader()
+                        pageView?.post { highlightSpoken(scrollTo = true) }
+                    }
                 }
-            }
-            if (hits.isEmpty()) { toast(tr("No matches for “{0}”", input.text.toString().trim())); return }
-            choiceSheet(tr("{0} matches", if (hits.size >= 60) "60+" else hits.size.toString()), hits.map {
-                MenuChoice(it.snippet, tr("{0} · page {1}", parsed.sections[it.section].title, it.page + 1))
-            }) { index ->
-                val hit = hits[index]
-                sessionSection = hit.section
-                sessionPage = hit.page
-                spokenRange = Triple(book.id, hit.section, hit.page) to (hit.char until hit.char + query.length)
-                command("READ_FROM", "section" to hit.section, "page" to hit.page, "char" to hit.char, "play" to false)
-                showReader()
-                pageView?.post { highlightSpoken(scrollTo = true) }
             }
         }
         input.setOnEditorActionListener { _, _, _ -> run(); true }
