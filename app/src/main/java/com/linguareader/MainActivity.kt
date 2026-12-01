@@ -404,6 +404,17 @@ class MainActivity : Activity() {
         setTextColor(ink)
         background = rounded(surfaceRaised, 12)
     }
+    /** A secondary-style button showing only an icon, tinted to the theme's text color. */
+    private fun iconButton(icon: Int, label: String, action: () -> Unit) = ImageView(this).apply {
+        setImageResource(icon)
+        imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        background = rounded(surfaceRaised, 12)
+        contentDescription = label
+        isClickable = true; isFocusable = true
+        setOnClickListener { action() }
+    }
     private fun gap(height: Int) { content.addView(View(this), LinearLayout.LayoutParams(1, dp(height))) }
 
     private fun applyThemeColors() {
@@ -2283,8 +2294,13 @@ class MainActivity : Activity() {
             sectionPages = parsed.sections.map { it.pages.size }
         ))
         content.removeAllViews()
-        content.addView(rowOf(compact(secondary(tr("←  Library")) { selectedId = null; showHome() }, 38),
-            compact(secondary(tr("Themes")) { chooseTheme() }, 38)))
+        // Themes live on Home and in Settings; the reader's top row keeps navigation and search.
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(compact(secondary(tr("←  Library")) { selectedId = null; showHome() }, 38),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(iconButton(R.drawable.ic_search, tr("Search in this book")) { searchBook(book) },
+            LinearLayout.LayoutParams(dp(52), dp(38)).apply { marginStart = dp(6) })
+        content.addView(top)
         gap(12)
         val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         heading.addView(poster(book, 58, 84))
@@ -2355,12 +2371,9 @@ class MainActivity : Activity() {
         gap(6)
         val contents = compact(secondary(tr("Contents")) { showContents(book, parsed, sectionIndex, pageIndex) }, 38)
         val options = compact(secondary(tr("Voice & options")) { readerOptions(book) }, 38)
-        val search = compact(secondary(tr("Search")) { searchBook(book) }, 38).apply {
-            contentDescription = tr("Search in this book")
-        }
         content.addView(if (store.replayUseful(this))
-            rowOf(compact(secondary(tr("↺ Replay")) { command("REPLAY") }, 38), contents, search, options)
-            else rowOf(contents, search, options))
+            rowOf(compact(secondary(tr("↺ Replay")) { command("REPLAY") }, 38), contents, options)
+            else rowOf(contents, options))
         if (store.narrationSource == "elevenlabs" || store.narrationSource == "server") showOfflineAudio(book, parsed)
         gap(16)
         addText(tr("READING PAGE"), 11f, accent).typeface = Typeface.DEFAULT_BOLD
