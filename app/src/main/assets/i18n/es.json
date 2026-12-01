@@ -622,5 +622,10 @@
  "Gutenberg": "Gutenberg",
  "★  Ratings": "★  Ranking",
  "Listen from here": "Escuchar desde aquí",
- "Reading page. Tap a sentence to read from there. Long-press to select text.": "Página de lectura. Toca una frase para leer desde ahí. Mantén pulsado para seleccionar texto."
+ "Reading page. Tap a sentence to read from there. Long-press to select text.": "Página de lectura. Toca una frase para leer desde ahí. Mantén pulsado para seleccionar texto.",
+ "Type a word or a passage as you remember it. Close matches are found too.": "Escribe una palabra o un pasaje como lo recuerdes. También se encuentran coincidencias aproximadas.",
+ "Words or a remembered passage": "Palabras o un pasaje que recuerdes",
+ "Searching…": "Buscando…",
+ "Exact": "Exacto",
+ "{0}% match": "{0}% de coincidencia"
 }
