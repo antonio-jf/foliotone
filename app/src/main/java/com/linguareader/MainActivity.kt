@@ -81,6 +81,8 @@ class MainActivity : Activity() {
     private var redrawAfterSelection = false
     private var pageKey: Triple<String, Int, Int>? = null
     private var spokenRange: Pair<Triple<String, Int, Int>, IntRange>? = null
+    /** The highlight marks where narration was paused, shown in a different color from live reading. */
+    private var spokenPaused = false
     private val spokenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val id = intent?.getStringExtra("id") ?: return
@@ -93,6 +95,7 @@ class MainActivity : Activity() {
                 return
             }
             spokenRange = key to (start until intent.getIntExtra("end", 0))
+            spokenPaused = intent.getBooleanExtra("paused", false)
             highlightSpoken(scrollTo = true)
         }
     }
@@ -2459,15 +2462,25 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The highlight span in the current theme's accent; a theme change gets a new span. */
+    /**
+     * The highlight span: the theme's accent while reading, amber where narration was paused (blue when the
+     * accent is itself yellow or orange). A change of theme or state gets a new span.
+     */
     private var spokenSpanInstance = android.text.style.BackgroundColorSpan(0)
     private fun currentSpokenSpan(): android.text.style.BackgroundColorSpan {
-        val color = (accent and 0x00FFFFFF) or 0x40000000
+        val color = if (spokenPaused) pausedHighlight() else (accent and 0x00FFFFFF) or 0x40000000
         if (color != spokenSpanColor) {
             (pageView?.text as? android.text.Spannable)?.removeSpan(spokenSpanInstance)
             spokenSpanInstance = android.text.style.BackgroundColorSpan(color); spokenSpanColor = color
         }
         return spokenSpanInstance
+    }
+
+    private fun pausedHighlight(): Int {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(accent, hsv)
+        val warmAccent = hsv[1] > 0.25f && hsv[0] in 20f..70f
+        return if (warmAccent) 0x5942A5F5 else 0x66FFB300
     }
 
     /** Full-screen reading: page text with a slim control row. */
@@ -2541,6 +2554,7 @@ class MainActivity : Activity() {
                         sessionSection = hit.section
                         sessionPage = hit.page
                         spokenRange = Triple(book.id, hit.section, hit.page) to (hit.start until hit.end)
+                        spokenPaused = false
                         command("READ_FROM", "section" to hit.section, "page" to hit.page, "char" to hit.start, "play" to false)
                         showReader()
                         pageView?.post { highlightSpoken(scrollTo = true) }

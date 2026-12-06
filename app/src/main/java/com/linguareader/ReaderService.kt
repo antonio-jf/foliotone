@@ -359,6 +359,8 @@ class ReaderService : MediaBrowserService() {
         playing = autoplay
         if (autoplay) speak() else {
             hasNarrated = false
+            // A book reopened where narration was paused mid-page shows that sentence.
+            if (resumeAt != null) markPausedPlace()
             stopForeground(STOP_FOREGROUND_REMOVE); state()
         }
     }
@@ -380,12 +382,28 @@ class ReaderService : MediaBrowserService() {
         if (!fading) cancelSleep()
         clearBriefPause()
         val b = book
+        val wasPlaying = playing
         // Remember the place inside the page, so Play continues there instead of at the page start.
         if (playing && b != null) rememberPlace(b)
         playing = false
         haltAudio()
+        if (wasPlaying) markPausedPlace()
         audioFocus.release()
         state(error)
+    }
+
+    /**
+     * Highlights, in the paused color, the sentence that Play will continue from, so the reader can see
+     * where narration stopped.
+     */
+    private fun markPausedPlace() {
+        val b = book ?: return
+        val text = sections.getOrNull(b.section)?.pages?.getOrNull(b.page) ?: return
+        val start = resumeAt?.takeIf { it.first == PagePosition(b.section, b.page) }?.second ?: 0
+        if (start >= text.length) return
+        val end = Regex("[.!?…;:»”\"]\\s+|\\n").findAll(text, start).firstOrNull { it.range.first > start }
+            ?.let { if (text[it.range.first] == '\n') it.range.first else it.range.first + 1 } ?: text.length
+        spoken(start, end, paused = true)
     }
     private fun stop() { pause(); hasNarrated = false; stopForeground(STOP_FOREGROUND_REMOVE) }
 
@@ -499,11 +517,11 @@ class ReaderService : MediaBrowserService() {
     }
 
     /** Tells the reader screen which part of the page is being read, so it can highlight it. */
-    private fun spoken(start: Int, end: Int) {
+    private fun spoken(start: Int, end: Int, paused: Boolean = false) {
         val b = book ?: return
         sendBroadcast(Intent("com.linguareader.SPOKEN").setPackage(packageName)
             .putExtra("id", b.id).putExtra("section", b.section).putExtra("page", b.page)
-            .putExtra("start", start).putExtra("end", end))
+            .putExtra("start", start).putExtra("end", end).putExtra("paused", paused))
     }
 
     /** Reads from [char] of a page of the open book (tap a sentence, search results); [play] false only moves there. */
