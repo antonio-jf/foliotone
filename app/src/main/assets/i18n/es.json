@@ -627,5 +627,7 @@
  "Words or a remembered passage": "Palabras o un pasaje que recuerdes",
  "Searching…": "Buscando…",
  "Exact": "Exacto",
- "{0}% match": "{0}% de coincidencia"
+ "{0}% match": "{0}% de coincidencia",
+ "Importing {0} books…": "Importando {0} libros…",
+ "Unknown file": "Archivo desconocido"
 }

@@ -750,6 +750,7 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "application/epub+zip"
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/epub+zip", "application/octet-stream"))
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }, importRequest)
         }, 44).apply { textSize = 14f }, LinearLayout.LayoutParams(-1, -2))
         // Secondary actions share one row so the library starts higher on the screen.
@@ -3087,20 +3088,9 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
+        if (requestCode == importRequest) { importPicked(data); return }
         val uri: Uri = data?.data ?: return
         when (requestCode) {
-            importRequest -> {
-                toast(tr("Importing EPUB…"))
-                worker.execute {
-                    val result = runCatching { store.importBook(uri) }
-                    main.post { result.onSuccess { openBook(it) }.onFailure {
-                        Log.e("FolioTone", tr("EPUB import failed"), it)
-                        AlertDialog.Builder(this).setTitle(tr("Import failed"))
-                            .setMessage(it.message ?: tr("Could not read the selected EPUB"))
-                            .setPositiveButton("OK", null).show()
-                    } }
-                }
-            }
             folderRequest -> {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 store.folderUri = uri.toString(); scanFolder()
@@ -3132,6 +3122,57 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /**
+     * Imports the EPUBs chosen in the file picker. One book opens straight away, as before; several are
+     * added to the library one after another, then a summary names any that could not be read.
+     */
+    private fun importPicked(data: Intent?) {
+        val clip = data?.clipData
+        val uris = if (clip != null) (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+            else listOfNotNull(data?.data)
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            val uri = uris[0]
+            toast(tr("Importing EPUB…"))
+            worker.execute {
+                val result = runCatching { store.importBook(uri) }
+                main.post { result.onSuccess { openBook(it) }.onFailure {
+                    Log.e("FolioTone", tr("EPUB import failed"), it)
+                    AlertDialog.Builder(this).setTitle(tr("Import failed"))
+                        .setMessage(it.message ?: tr("Could not read the selected EPUB"))
+                        .setPositiveButton("OK", null).show()
+                } }
+            }
+            return
+        }
+        toast(tr("Importing {0} books…", uris.size))
+        worker.execute {
+            var added = 0
+            val failed = ArrayList<String>()
+            for (uri in uris) runCatching { store.importBook(uri) }
+                .onSuccess { added++ }
+                .onFailure {
+                    Log.e("FolioTone", tr("EPUB import failed"), it)
+                    failed += "${fileName(uri)}: ${it.message ?: tr("Could not read the selected EPUB")}"
+                }
+            main.post {
+                if (selectedId == null && !inSettings) showHome()
+                if (failed.isEmpty()) toast(tr("Added {0} books{1}", added, ""))
+                else AlertDialog.Builder(this)
+                    .setTitle(tr("Added {0} books{1}", added, tr("; {0} could not be imported", failed.size)))
+                    .setMessage(failed.joinToString("\n\n"))
+                    .setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
+    /** The name the picker shows for [uri], for naming a file that could not be imported. */
+    private fun fileName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment ?: tr("Unknown file")
 
     private fun scanFolder() {
         toast(tr("Scanning folder…"))
