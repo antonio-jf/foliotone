@@ -63,6 +63,10 @@ data class ElevenVoice(val id: String, val name: String, val detail: String, val
 /** Small HTTPS client for the user's own ElevenLabs account. No credential is built into the APK. */
 class ElevenLabs(private val context: Context) {
     companion object {
+        /** ElevenLabs generates speech between 0.7× and 1.2×; the narration speed is clamped to that. */
+        fun generationRate(rate: Float) = rate.coerceIn(0.7f, 1.2f)
+        /** Playback speed that turns audio generated at [generationRate] into the chosen [rate]. */
+        fun playbackSpeed(rate: Float) = rate / generationRate(rate)
         private val generationLocks = Array(64) { Any() }
         private fun generationLock(name: String): Any =
             generationLocks[(name.hashCode() and Int.MAX_VALUE) % generationLocks.size]
@@ -86,7 +90,8 @@ class ElevenLabs(private val context: Context) {
 
     private fun audioName(key: String, voiceId: String, text: String, rate: Float,
                           previousText: String?, nextText: String?): String {
-        val signature = "eleven_multilingual_v2|$key|$voiceId|$rate|$text|$previousText|$nextText"
+        // Keyed by the speed actually generated, so speeds beyond ElevenLabs' range share one recording.
+        val signature = "eleven_multilingual_v2|$key|$voiceId|${generationRate(rate)}|$text|$previousText|$nextText"
         return MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
             .joinToString("") { "%02x".format(it) } + ".mp3"
     }
@@ -206,7 +211,7 @@ class ElevenLabs(private val context: Context) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
                 val body = JSONObject().put("text", text).put("model_id", "eleven_multilingual_v2")
-                    .put("voice_settings", JSONObject().put("speed", rate.toDouble().coerceIn(0.7, 1.2)))
+                    .put("voice_settings", JSONObject().put("speed", generationRate(rate).toDouble()))
                 previousText?.takeIf(String::isNotBlank)?.let { body.put("previous_text", it.takeLast(300)) }
                 nextText?.takeIf(String::isNotBlank)?.let { body.put("next_text", it.take(300)) }
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

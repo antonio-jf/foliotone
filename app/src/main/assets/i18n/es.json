@@ -629,5 +629,8 @@
  "Exact": "Exacto",
  "{0}% match": "{0}% de coincidencia",
  "Importing {0} books…": "Importando {0} libros…",
- "Unknown file": "Archivo desconocido"
+ "Unknown file": "Archivo desconocido",
+ "Slower": "Más lento",
+ "Faster": "Más rápido",
+ "Speed {0}×": "Velocidad {0}×"
 }

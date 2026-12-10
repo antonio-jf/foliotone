@@ -4,7 +4,7 @@ package com.linguareader
 class SectionTimeline(pages: List<String>, speechRate: Float) {
     private val durations = pages.map { text ->
         val words = text.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-        (words * 60_000.0 / (150 * speechRate.coerceIn(0.75f, 1.2f))).toLong().coerceAtLeast(1_000)
+        (words * 60_000.0 / (150 * speechRate.coerceIn(BookStore.MIN_RATE, BookStore.MAX_RATE))).toLong().coerceAtLeast(1_000)
     }
     private val offsets = durations.runningFold(0L, Long::plus)
     val durationMs = offsets.last()
