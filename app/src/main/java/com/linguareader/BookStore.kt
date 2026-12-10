@@ -39,6 +39,10 @@ data class Book(
 /** EPUBs are copied into private app storage; only metadata and progress are kept in JSON. */
 class BookStore private constructor(private val context: Context) {
     companion object {
+        /** Narration speed range, as a multiple of normal speed. */
+        const val MIN_RATE = 0.5f
+        const val MAX_RATE = 3.0f
+
         @Volatile private var instance: BookStore? = null
         fun get(context: Context): BookStore = instance ?: synchronized(this) {
             instance ?: BookStore(context.applicationContext).also { instance = it }
@@ -150,13 +154,13 @@ class BookStore private constructor(private val context: Context) {
         get() = speechRateFor(lastOpenedId)
         set(value) {
             val id = lastOpenedId
-            prefs.edit().putFloat(if (id != null) "speech_rate_$id" else "speech_rate", value.coerceIn(0.75f, 1.2f)).apply()
+            prefs.edit().putFloat(if (id != null) "speech_rate_$id" else "speech_rate", value.coerceIn(MIN_RATE, MAX_RATE)).apply()
         }
 
     /** [bookId]'s own speed if one was set, else the default. */
     fun speechRateFor(bookId: String?): Float {
         val own = bookId?.let { "speech_rate_$it" }?.takeIf { prefs.contains(it) }
-        return prefs.getFloat(own ?: "speech_rate", 0.94f).coerceIn(0.75f, 1.2f)
+        return prefs.getFloat(own ?: "speech_rate", 0.94f).coerceIn(MIN_RATE, MAX_RATE)
     }
 
     /** Pronunciation fixes for device voices: (as written, as spoken). */

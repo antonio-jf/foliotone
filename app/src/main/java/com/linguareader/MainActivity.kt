@@ -44,6 +44,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private val importRequest = 10
@@ -1478,26 +1479,48 @@ class MainActivity : Activity() {
             minimumHeight = dp(50); setPadding(0, dp(6), 0, dp(6))
         }
         speedRow.addView(text(tr("Speed"), 15f))
-        speedRow.addView(SeekBar(this).apply {
-            max = 9
-            progress = ((store.speechRate - 0.75f) / 0.05f).toInt().coerceIn(0, 9)
+        // 0.50× to 3.00× in steps of 0.05; − and + nudge one step for precise choices.
+        val steps = ((BookStore.MAX_RATE - BookStore.MIN_RATE) / 0.05f).roundToInt()
+        fun rateAt(step: Int) = BookStore.MIN_RATE + step * 0.05f
+        fun applySpeed(step: Int) {
+            store.speechRate = rateAt(step)
+            if (store.narrationSource == "elevenlabs") pauseOfflineDownload()
+            command("VOICE_CHANGED")
+        }
+        val speedBar = SeekBar(this).apply {
+            max = steps
+            progress = ((store.speechRate - BookStore.MIN_RATE) / 0.05f).roundToInt().coerceIn(0, steps)
             progressTintList = android.content.res.ColorStateList.valueOf(accent)
             thumbTintList = android.content.res.ColorStateList.valueOf(accent)
             contentDescription = tr("Narration speed")
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (fromUser) speedValue.text = "%.2f×".format(0.75f + value * 0.05f)
+                    speedValue.text = "%.2f×".format(rateAt(value))
                 }
                 override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar?) {
-                    store.speechRate = 0.75f + (bar?.progress ?: 4) * 0.05f
-                    if (store.narrationSource == "elevenlabs") pauseOfflineDownload()
-                    command("VOICE_CHANGED")
-                }
+                override fun onStopTrackingTouch(bar: SeekBar?) = applySpeed(bar?.progress ?: 0)
             })
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        speedRow.addView(speedValue, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
+        }
+        fun nudge(label: String, description: String, delta: Int) = compact(secondary(label) {
+            val step = (speedBar.progress + delta).coerceIn(0, steps)
+            if (step != speedBar.progress) { speedBar.progress = step; applySpeed(step) }
+        }, 34).apply { contentDescription = description }
+        speedRow.addView(nudge("−", tr("Slower"), -1), LinearLayout.LayoutParams(dp(40), dp(34)).apply { marginStart = dp(8) })
+        speedRow.addView(speedBar, LinearLayout.LayoutParams(0, -2, 1f))
+        speedRow.addView(nudge("+", tr("Faster"), 1), LinearLayout.LayoutParams(dp(40), dp(34)))
+        speedRow.addView(speedValue, LinearLayout.LayoutParams(dp(52), -2).apply { marginStart = dp(6) })
         addSettingRow(general, speedRow)
+        // Quick choices for common audiobook speeds.
+        val presets = listOf(0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
+        addSettingRow(general, rowOf(*presets.map { rate ->
+            compact(secondary(if (rate % 1f == 0f) "${rate.toInt()}×" else "${rate}×") {
+                val step = ((rate - BookStore.MIN_RATE) / 0.05f).roundToInt()
+                speedBar.progress = step; applySpeed(step)
+            }, 32).apply {
+                textSize = 12f; maxLines = 1; setPadding(dp(2), 0, dp(2), 0)
+                contentDescription = tr("Speed {0}×", rate)
+            }
+        }.toTypedArray()))
         store.lastOpenedId?.let { id -> store.books().firstOrNull { it.id == id } }?.let { current ->
             settingNote(general, tr("Speed is saved for “{0}”. Each book keeps its own.", current.title))
         }
@@ -1798,7 +1821,13 @@ class MainActivity : Activity() {
                     previewCloudPlayer = MediaPlayer().apply {
                         setAudioAttributes(PlaybackAudioFocus.attributes)
                         setDataSource(file.path)
-                        setOnPreparedListener { if (token == previewCloudGeneration && previewAudioFocus.hasFocus) it.start() }
+                        setOnPreparedListener {
+                            if (token == previewCloudGeneration && previewAudioFocus.hasFocus) {
+                                val speed = ElevenLabs.playbackSpeed(store.speechRate)
+                                if (speed != 1f) runCatching { it.playbackParams = it.playbackParams.setSpeed(speed) }
+                                it.start()
+                            }
+                        }
                         setOnCompletionListener { if (token == previewCloudGeneration) stopVoicePreview() }
                         setOnErrorListener { _, _, _ ->
                             if (token == previewCloudGeneration) stopVoicePreview()

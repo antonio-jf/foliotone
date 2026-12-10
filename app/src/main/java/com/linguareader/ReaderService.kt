@@ -1107,7 +1107,7 @@ class ReaderService : MediaBrowserService() {
             }
             main.post {
                 if (token != generation || !playing || store.narrationSource != "elevenlabs") return@post
-                result.onSuccess { playCloudFile(it, token, request, start = start) }
+                result.onSuccess { playCloudFile(it, token, request, ElevenLabs.playbackSpeed(rate()), start) }
                     .onFailure { cloudFailure(ElevenLabs.message(it), token) }
             }
         }
