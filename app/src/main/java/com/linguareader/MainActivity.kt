@@ -44,6 +44,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private val importRequest = 10
@@ -1479,18 +1480,18 @@ class MainActivity : Activity() {
         }
         speedRow.addView(text(tr("Speed"), 15f))
         speedRow.addView(SeekBar(this).apply {
-            max = 9
-            progress = ((store.speechRate - 0.75f) / 0.05f).toInt().coerceIn(0, 9)
+            max = ((BookStore.MAX_SPEECH_RATE - BookStore.MIN_SPEECH_RATE) / 0.05f).roundToInt()
+            progress = ((store.speechRate - BookStore.MIN_SPEECH_RATE) / 0.05f).roundToInt().coerceIn(0, max)
             progressTintList = android.content.res.ColorStateList.valueOf(accent)
             thumbTintList = android.content.res.ColorStateList.valueOf(accent)
             contentDescription = tr("Narration speed")
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (fromUser) speedValue.text = "%.2f×".format(0.75f + value * 0.05f)
+                    if (fromUser) speedValue.text = "%.2f×".format(BookStore.MIN_SPEECH_RATE + value * 0.05f)
                 }
                 override fun onStartTrackingTouch(bar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(bar: SeekBar?) {
-                    store.speechRate = 0.75f + (bar?.progress ?: 4) * 0.05f
+                    store.speechRate = BookStore.MIN_SPEECH_RATE + (bar?.progress ?: 4) * 0.05f
                     if (store.narrationSource == "elevenlabs") pauseOfflineDownload()
                     command("VOICE_CHANGED")
                 }
@@ -1798,7 +1799,13 @@ class MainActivity : Activity() {
                     previewCloudPlayer = MediaPlayer().apply {
                         setAudioAttributes(PlaybackAudioFocus.attributes)
                         setDataSource(file.path)
-                        setOnPreparedListener { if (token == previewCloudGeneration && previewAudioFocus.hasFocus) it.start() }
+                        setOnPreparedListener {
+                            if (token == previewCloudGeneration && previewAudioFocus.hasFocus) {
+                                it.start()
+                                val speed = ElevenLabs.playbackSpeed(store.speechRate)
+                                if (speed != 1f) runCatching { it.playbackParams = it.playbackParams.setSpeed(speed) }
+                            }
+                        }
                         setOnCompletionListener { if (token == previewCloudGeneration) stopVoicePreview() }
                         setOnErrorListener { _, _, _ ->
                             if (token == previewCloudGeneration) stopVoicePreview()
